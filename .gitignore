@@ -1,0 +1,26 @@
+# Maven build output (compiled classes, test reports, the packaged jar)
+target/
+
+# IDE project files (per-developer, not part of the build)
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# macOS folder metadata
+.DS_Store
+
+# Local environment overrides; may hold secrets, never committed
+.env
+
+# Logs
+*.log
+
+# Learning docs: kept local by choice (not versioned)
+PROGRESS.md
+JOURNAL.md
+docs/
+CLAUDE.md

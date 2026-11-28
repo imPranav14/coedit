@@ -1,0 +1,45 @@
+# Local development infrastructure. Start it yourself with `docker compose up -d --wait` (D-011).
+# The app does not connect to these yet: Postgres arrives in Phase 2, Redis in Phase 6.
+# The project name must be unique on this machine: Compose prefixes containers, networks and
+# volumes with it. An older project already uses "collab-editor" (journal Entry 010).
+name: collab-editor-v2
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      # Dev-only defaults. Override in a local .env file (git-ignored); never put real secrets here.
+      POSTGRES_USER: ${POSTGRES_USER:-collab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-collab_dev_only}
+      POSTGRES_DB: ${POSTGRES_DB:-collab}
+    ports:
+      # Bound to 127.0.0.1 so the database is reachable only from this machine, not from the network.
+      # Host port 5434 by default: 5432 is taken by a native PostgreSQL install, 5433 by an older project.
+      # Inside the container Postgres still listens on 5432. Override with POSTGRES_HOST_PORT in .env.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
+    volumes:
+      # Postgres 18 images keep data in PGDATA=/var/lib/postgresql/18/docker, so the volume
+      # mounts the parent directory (checked with `docker image inspect`).
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # A started container is not yet accepting connections; pg_isready checks the latter.
+      # $$ escapes Compose's own ${...} substitution so the container's shell expands the variable.
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8.12.0-alpine
+    # Persistence off: Redis holds only transient data (D-003), so a restart must start empty.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
