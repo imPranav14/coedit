@@ -2,7 +2,10 @@
 
 A real-time collaborative plain-text editor built with Spring Boot: a sequence CRDT, an event-sourced operation log in PostgreSQL, and Redis for presence and syncing between instances.
 
-**Status: Phase 2 of 10 (document metadata).** You can create, fetch, list and rename documents through a REST API backed by PostgreSQL. Documents have no content yet, and there is no editing, real-time sync or presence.
+**Status: Phase 3 of 10 (CRDT engine).**
+- You can create, fetch, list and rename documents through a REST API backed by PostgreSQL.
+- Separately, there is an in-memory collaborative-text engine (an RGA sequence CRDT; spec in `docs/CRDT.md`) with convergence tests.
+- The two aren't connected yet: documents have no stored content, and there is no editing over the network, real-time sync or presence.
 
 ## Prerequisites
 
@@ -24,6 +27,12 @@ You don't need Maven installed. `./mvnw` downloads the pinned Maven version (3.1
 This compiles the code, runs the tests and packages `target/collab-editor-0.0.1-SNAPSHOT.jar`.
 
 The tests use [Testcontainers](https://testcontainers.com/) to start a throwaway `postgres:18.7-alpine` container. They don't touch the Compose database. The first run downloads the image.
+
+The CRDT engine's tests are plain JUnit and don't need Docker. To run only them:
+
+```sh
+./mvnw test -Dtest='io.github.impranav14.collab.crdt.**'
+```
 
 Every build prints two `HTTP Status: 401` warnings from third-party Maven repositories listed in Flyway's own POM. They are harmless: all dependencies come from Maven Central.
 

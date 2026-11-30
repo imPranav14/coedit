@@ -15,6 +15,8 @@
 	<description>Real-time collaborative plain-text editor (CRDT, event-sourced persistence)</description>
 	<properties>
 		<java.version>25</java.version>
+		<!-- Not managed by Spring Boot's dependency list, so pinned here. -->
+		<archunit.version>1.5.1</archunit.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -72,6 +74,14 @@
 		<dependency>
 			<groupId>org.testcontainers</groupId>
 			<artifactId>testcontainers-postgresql</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- Reads compiled classes to check dependency rules: the crdt package may use only the JDK (D-025).
+		     Core library only, called from a plain JUnit test; its JUnit engine integration is not needed. -->
+		<dependency>
+			<groupId>com.tngtech.archunit</groupId>
+			<artifactId>archunit</artifactId>
+			<version>${archunit.version}</version>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>
