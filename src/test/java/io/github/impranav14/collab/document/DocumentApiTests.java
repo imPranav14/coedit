@@ -51,7 +51,7 @@ class DocumentApiTests {
 
 	@AfterEach
 	void deleteAllDocuments() {
-		jdbc.sql("DELETE FROM documents").update();
+		CommittedData.deleteAll(jdbc); // ops first: since V2 they reference documents
 	}
 
 	// ---- create and get --------------------------------------------------------------------

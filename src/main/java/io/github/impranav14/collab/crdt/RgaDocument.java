@@ -36,20 +36,47 @@ public final class RgaDocument {
 	/**
 	 * Applies an operation received from any replica, including a re-delivered one.
 	 *
-	 * <p>Rejections ({@link ApplyResult.MissingDependency}, {@link ApplyResult.Invalid}) are decided
-	 * before anything is changed, so a rejected op leaves this replica exactly as it was (I6).
+	 * <p>It is {@link #check} followed by the change that answer describes, so the two can never
+	 * disagree. Rejections ({@link ApplyResult.MissingDependency}, {@link ApplyResult.Invalid}) and
+	 * {@link ApplyResult.Duplicate} change nothing (I6). {@link ApplyResult.AlreadyDeleted} changes
+	 * only the clock: the delete is a real op, so its Lamport value counts (I5).
 	 */
 	public ApplyResult apply(Operation op) {
+		ApplyResult result = check(op);
+		switch (op) {
+			case Insert insert when result instanceof ApplyResult.Applied -> integrate(insert);
+			case Delete delete when result instanceof ApplyResult.Applied -> {
+				Node node = index.get(delete.target());
+				node.deleted = true;
+				visibleLength--;
+				advanceClock(delete.id());
+			}
+			case Delete delete when result instanceof ApplyResult.AlreadyDeleted -> advanceClock(delete.id());
+			default -> {
+				// Duplicate, MissingDependency, Invalid: nothing to change.
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * What {@link #apply} would return for {@code op}, without changing anything (D-030).
+	 *
+	 * <p>The server (Phase 4) needs the answer <em>before</em> committing an op to the log, but may
+	 * change memory only <em>after</em> the commit, so that memory is never ahead of the log.
+	 * {@link ApplyResult.Applied} here means "would be applied".
+	 */
+	public ApplyResult check(Operation op) {
 		Objects.requireNonNull(op, "op");
 		return switch (op) {
-			case Insert insert -> applyInsert(insert);
-			case Delete delete -> applyDelete(delete);
+			case Insert insert -> checkInsert(insert);
+			case Delete delete -> checkDelete(delete);
 		};
 	}
 
-	private ApplyResult applyInsert(Insert op) {
-		// 1. Seen this ID before? Identical content means a re-delivery; anything else means two
-		//    different inserts claim one ID, which only a buggy or malicious replica produces.
+	private ApplyResult checkInsert(Insert op) {
+		// Seen this ID before? Identical content means a re-delivery; anything else means two
+		// different inserts claim one ID, which only a buggy or malicious replica produces.
 		Node existing = index.get(op.id());
 		if (existing != null) {
 			if (existing.after.equals(op.after()) && existing.codePoint == op.codePoint()) {
@@ -57,48 +84,44 @@ public final class RgaDocument {
 			}
 			return new ApplyResult.Invalid("id " + op.id() + " is already used by a different insert");
 		}
-
-		// 2. The element to insert after must already be here (D-022).
-		Node parent = op.after().isHead() ? head : index.get(op.after());
-		if (parent == null) {
+		// The element to insert after must already be here (D-022).
+		if (!op.after().isHead() && !index.containsKey(op.after())) {
 			return new ApplyResult.MissingDependency(op.after());
 		}
+		return new ApplyResult.Applied();
+	}
 
-		// Nothing has changed so far. Everything below always succeeds.
+	private ApplyResult checkDelete(Delete op) {
+		// Only inserted elements are in the index, so a delete aimed at another delete's ID is a
+		// missing dependency: there is no such element.
+		Node node = index.get(op.target());
+		if (node == null) {
+			return new ApplyResult.MissingDependency(op.target());
+		}
+		// Already deleted: a re-delivery, or another replica's concurrent delete of the same element.
+		return node.deleted ? new ApplyResult.AlreadyDeleted() : new ApplyResult.Applied();
+	}
 
-		// 3. The integration rule: walk past every element with a larger ID than the new one, and
-		//    insert before the first smaller one (or at the end). A larger sibling, with its whole
-		//    subtree, belongs before us; its descendants all have even larger IDs (I2), so the walk
-		//    skips exactly that subtree. The first element after the parent's subtree is a smaller
-		//    sibling of one of our ancestors, and therefore smaller than us, so the walk stops there.
+	/** Links a checked, new insert into the list. Always succeeds: {@link #check} said Applied. */
+	private void integrate(Insert op) {
+		Node parent = op.after().isHead() ? head : index.get(op.after());
+
+		// The integration rule: walk past every element with a larger ID than the new one, and
+		// insert before the first smaller one (or at the end). A larger sibling, with its whole
+		// subtree, belongs before us; its descendants all have even larger IDs (I2), so the walk
+		// skips exactly that subtree. The first element after the parent's subtree is a smaller
+		// sibling of one of our ancestors, and therefore smaller than us, so the walk stops there.
 		Node prev = parent;
 		while (prev.next != null && prev.next.id.compareTo(op.id()) > 0) {
 			prev = prev.next;
 		}
 
-		// 4. Link the new node in after prev.
 		Node node = new Node(op.id(), op.after(), op.codePoint());
 		node.next = prev.next;
 		prev.next = node;
 		index.put(op.id(), node);
 		visibleLength++;
 		advanceClock(op.id());
-		return new ApplyResult.Applied();
-	}
-
-	private ApplyResult applyDelete(Delete op) {
-		Node node = index.get(op.target());
-		if (node == null) {
-			return new ApplyResult.MissingDependency(op.target());
-		}
-		advanceClock(op.id());
-		if (node.deleted) {
-			// A re-delivery, or another replica's concurrent delete of the same element.
-			return new ApplyResult.AlreadyDeleted();
-		}
-		node.deleted = true;
-		visibleLength--;
-		return new ApplyResult.Applied();
 	}
 
 	/** Lamport receive rule: never go backwards, and never fall behind an op we accepted (I5). */

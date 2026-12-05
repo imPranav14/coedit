@@ -315,7 +315,7 @@ class ConvergenceTests {
 	 * A simulated network of replicas. Single-threaded and seeded, so every run is reproducible:
 	 * a failure message names the seed, and rerunning that seed replays the exact same history.
 	 */
-	private static final class Network {
+	static final class Network {
 		private static final int[] ALPHABET = {'a', 'b', 'c', ' ', 0x1F600};
 
 		final Random random;

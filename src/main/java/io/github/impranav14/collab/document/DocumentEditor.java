@@ -1,0 +1,196 @@
+package io.github.impranav14.collab.document;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+import io.github.impranav14.collab.crdt.ApplyResult;
+import io.github.impranav14.collab.crdt.Operation;
+import io.github.impranav14.collab.crdt.RgaDocument;
+import io.github.impranav14.collab.document.OpenDocuments.Holder;
+import io.github.impranav14.collab.document.SubmitResult.Committed;
+import io.github.impranav14.collab.document.SubmitResult.Duplicate;
+import io.github.impranav14.collab.document.SubmitResult.Rejected;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Accepts CRDT operations for a document: the event-sourcing write path (Phase 4).
+ *
+ * <p>The protocol for one op, all inside the document's lock ({@code synchronized (holder)}):
+ * <ol>
+ * <li>Make sure the in-memory replica is loaded (replay the log on first use).</li>
+ * <li>{@code check} the op against memory, changing nothing. Missing dependency or invalid:
+ * reject now; no transaction, no seq used.</li>
+ * <li>One transaction: reserve the next seq (this locks the document row, D-029), look the op ID up
+ * (D-031), then either roll back and report a duplicate, or append the op. COMMIT.</li>
+ * <li>Only after COMMIT: apply the op to memory, so memory is never ahead of the log.</li>
+ * </ol>
+ *
+ * <p><b>Why the Java lock wraps the transaction.</b> Memory must apply ops in seq order. With
+ * {@code @Transactional}, the proxy commits after the method returns, so a lock inside the method
+ * would be released before COMMIT, and another thread could commit and apply seq N+1 before this
+ * one applies seq N. {@link TransactionTemplate} puts COMMIT inside the locked block, visibly. The
+ * lock is taken before a database connection is borrowed, so threads waiting for a document never
+ * sit on pool connections.
+ *
+ * <p><b>Never inside a caller's transaction.</b> {@link #refuseCallersTransaction()} throws if one
+ * is active. Joining it (PROPAGATION_REQUIRED's normal behaviour) would delay our COMMIT until the
+ * caller's, so memory would run ahead of the log. Not PROPAGATION_REQUIRES_NEW either: if the
+ * caller's transaction held the document row's lock, our new transaction would wait for it while it
+ * waits for us, a hang PostgreSQL cannot detect. Not PROPAGATION_NEVER: that runs <em>without</em>
+ * a transaction (each statement auto-commits), which is what the first version did by mistake.
+ */
+@Service
+class DocumentEditor {
+
+	private static final Logger log = LoggerFactory.getLogger(DocumentEditor.class);
+
+	private final OpLogRepository ops;
+	private final OpenDocuments openDocuments;
+	private final TransactionTemplate writeTx;
+	private final TransactionTemplate readTx;
+
+	DocumentEditor(OpLogRepository ops, OpenDocuments openDocuments, PlatformTransactionManager transactionManager) {
+		this.ops = ops;
+		this.openDocuments = openDocuments;
+
+		// Default propagation (REQUIRED). With no caller transaction (enforced below) it always
+		// starts a new one, which commits when execute() returns.
+		this.writeTx = new TransactionTemplate(transactionManager);
+
+		// Replay reads last_seq and every row; REPEATABLE READ makes both come from one snapshot,
+		// so a commit landing between the two statements cannot look like corruption.
+		this.readTx = new TransactionTemplate(transactionManager);
+		this.readTx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+		this.readTx.setReadOnly(true);
+	}
+
+	/**
+	 * Submits one op (already shape-checked by its constructor).
+	 *
+	 * @throws DocumentNotFoundException if the document does not exist
+	 * @throws CorruptLogException       if the document's log cannot be replayed
+	 * @throws org.springframework.dao.DataAccessException if the database fails; nothing was
+	 *         committed and memory is unchanged, so the client may resend the same op
+	 */
+	SubmitResult submit(UUID documentId, Operation op) {
+		Objects.requireNonNull(op, "op");
+		refuseCallersTransaction();
+		Holder holder = openDocuments.holder(documentId);
+		synchronized (holder) {
+			ensureLoaded(documentId, holder);
+
+			// Cheap rejections first: no transaction, no seq consumed.
+			ApplyResult expected = holder.replica.check(op);
+			if (expected instanceof ApplyResult.MissingDependency || expected instanceof ApplyResult.Invalid) {
+				return new Rejected(expected);
+			}
+
+			SubmitResult outcome = writeTx.execute(status -> {
+				// Reserve first: from here until COMMIT the document row is locked, so the lookup
+				// below cannot race another instance submitting the same op (Phase 7).
+				long seq = ops.nextSeq(documentId).orElseThrow(() -> new DocumentNotFoundException(documentId));
+				Optional<StoredOp> existing = ops.findByOpId(documentId, op.id());
+				if (existing.isPresent()) {
+					status.setRollbackOnly(); // give the seq back: no gap
+					return existing.get().op().equals(op)
+						? new Duplicate(existing.get().seq())
+						: new Rejected(new ApplyResult.Invalid("op id " + op.id() + " is already used by a different op"));
+				}
+				ops.append(documentId, seq, op);
+				return new Committed(seq);
+			});
+			// COMMIT has happened (or the transaction rolled back, for a duplicate or rejection).
+
+			if (outcome instanceof Committed(long seq)) {
+				ApplyResult applied = holder.replica.apply(op);
+				if (applied.equals(expected)) {
+					holder.lastSeq = seq;
+				} else {
+					// Cannot happen while the lock is held: nothing changed memory since check().
+					// If it ever does, memory no longer matches the log; the log is right, so drop
+					// the cache and let the next user rebuild it. The op itself is committed.
+					log.error("document {}: seq {} {} applied as {} but check said {}; cache dropped",
+						documentId, seq, op, applied, expected);
+					holder.invalidate();
+				}
+			}
+			return outcome;
+		}
+	}
+
+	/** The current text and the seq it reflects, loading the document if needed. */
+	Content content(UUID documentId) {
+		refuseCallersTransaction();
+		Holder holder = openDocuments.holder(documentId);
+		synchronized (holder) {
+			ensureLoaded(documentId, holder);
+			return new Content(holder.replica.text(), holder.lastSeq);
+		}
+	}
+
+	record Content(String text, long lastSeq) {
+	}
+
+	private static void refuseCallersTransaction() {
+		if (TransactionSynchronizationManager.isActualTransactionActive()) {
+			throw new IllegalTransactionStateException(
+				"DocumentEditor runs its own transactions and must not be called inside another one");
+		}
+	}
+
+	/** Caller holds the holder's lock. */
+	private void ensureLoaded(UUID documentId, Holder holder) {
+		if (holder.isLoaded()) {
+			return;
+		}
+		Loaded loaded = readTx.execute(status -> load(documentId));
+		holder.replica = loaded.replica();
+		holder.lastSeq = loaded.lastSeq();
+	}
+
+	private record Loaded(RgaDocument replica, long lastSeq) {
+	}
+
+	/**
+	 * Rebuilds the document by replaying its log in seq order: the event-sourcing read path.
+	 * Fails instead of returning anything it cannot vouch for:
+	 * a missing seq, a stored op that does not apply, or last_seq disagreeing with the rows.
+	 */
+	private Loaded load(UUID documentId) {
+		long lastSeq = ops.lastSeq(documentId).orElseThrow(() -> new DocumentNotFoundException(documentId));
+		List<StoredOp> logEntries;
+		try {
+			logEntries = ops.readAll(documentId);
+		} catch (IllegalArgumentException e) {
+			// A row the database accepted but the CRDT constructors reject.
+			throw new CorruptLogException(documentId, "a stored op is not valid", e);
+		}
+
+		RgaDocument replica = new RgaDocument();
+		long expectedSeq = 1;
+		for (StoredOp entry : logEntries) {
+			if (entry.seq() != expectedSeq) {
+				throw new CorruptLogException(documentId, "expected seq " + expectedSeq + " but found " + entry.seq());
+			}
+			ApplyResult result = replica.apply(entry.op());
+			// Applied, or AlreadyDeleted for a committed delete of an already-deleted element (D-031).
+			if (!(result instanceof ApplyResult.Applied || result instanceof ApplyResult.AlreadyDeleted)) {
+				throw new CorruptLogException(documentId, "seq " + entry.seq() + " " + entry.op() + " replays as " + result);
+			}
+			expectedSeq++;
+		}
+		if (expectedSeq - 1 != lastSeq) {
+			throw new CorruptLogException(documentId, "last_seq is " + lastSeq + " but the log ends at " + (expectedSeq - 1));
+		}
+		return new Loaded(replica, lastSeq);
+	}
+}
