@@ -32,6 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <li>One transaction: reserve the next seq (this locks the document row, D-029), look the op ID up
  * (D-031), then either roll back and report a duplicate, or append the op. COMMIT.</li>
  * <li>Only after COMMIT: apply the op to memory, so memory is never ahead of the log.</li>
+ * <li>Still under the lock: tell every {@link CommitListener} (D-043), so they hear about a
+ * document's ops in seq order and only once they are durable.</li>
  * </ol>
  *
  * <p><b>Why the Java lock wraps the transaction.</b> Memory must apply ops in seq order. With
@@ -49,7 +51,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * a transaction (each statement auto-commits), which is what the first version did by mistake.
  */
 @Service
-class DocumentEditor {
+public class DocumentEditor {
 
 	private static final Logger log = LoggerFactory.getLogger(DocumentEditor.class);
 
@@ -57,10 +59,17 @@ class DocumentEditor {
 	private final OpenDocuments openDocuments;
 	private final TransactionTemplate writeTx;
 	private final TransactionTemplate readTx;
+	private final List<CommitListener> commitListeners;
 
-	DocumentEditor(OpLogRepository ops, OpenDocuments openDocuments, PlatformTransactionManager transactionManager) {
+	/**
+	 * @param commitListeners every {@link CommitListener} bean (Spring passes all of them; none is
+	 *                        fine); told about each new commit, in this order
+	 */
+	DocumentEditor(OpLogRepository ops, OpenDocuments openDocuments, PlatformTransactionManager transactionManager,
+		List<CommitListener> commitListeners) {
 		this.ops = ops;
 		this.openDocuments = openDocuments;
+		this.commitListeners = List.copyOf(commitListeners);
 
 		// Default propagation (REQUIRED). With no caller transaction (enforced below) it always
 		// starts a new one, which commits when execute() returns.
@@ -81,7 +90,7 @@ class DocumentEditor {
 	 * @throws org.springframework.dao.DataAccessException if the database fails; nothing was
 	 *         committed and memory is unchanged, so the client may resend the same op
 	 */
-	SubmitResult submit(UUID documentId, Operation op) {
+	public SubmitResult submit(UUID documentId, Operation op) {
 		Objects.requireNonNull(op, "op");
 		refuseCallersTransaction();
 		Holder holder = openDocuments.holder(documentId);
@@ -122,13 +131,28 @@ class DocumentEditor {
 						documentId, seq, op, applied, expected);
 					holder.invalidate();
 				}
+				// Still under the lock, so listeners hear about a document's ops in seq order (D-043).
+				// The op is committed either way, so it is announced either way.
+				notifyListeners(documentId, seq, op);
 			}
 			return outcome;
 		}
 	}
 
+	/** Caller holds the document's lock. A listener's failure must not undo or fail a committed op. */
+	private void notifyListeners(UUID documentId, long seq, Operation op) {
+		for (CommitListener listener : commitListeners) {
+			try {
+				listener.committed(documentId, seq, op);
+			} catch (RuntimeException e) {
+				log.error("commit listener {} failed for document {} seq {}; the op stays committed,"
+					+ " and anyone who missed the announcement catches up from the log", listener, documentId, seq, e);
+			}
+		}
+	}
+
 	/** The current text and the seq it reflects, loading the document if needed. */
-	Content content(UUID documentId) {
+	public Content content(UUID documentId) {
 		refuseCallersTransaction();
 		Holder holder = openDocuments.holder(documentId);
 		synchronized (holder) {
@@ -137,7 +161,49 @@ class DocumentEditor {
 		}
 	}
 
-	record Content(String text, long lastSeq) {
+	public record Content(String text, long lastSeq) {
+	}
+
+	/**
+	 * One page of the committed log: the ops with {@code afterSeq < seq}, at most {@code limit},
+	 * plus the document's {@code last_seq} at the same moment (D-042). A client pages until it has
+	 * reached {@code lastSeq}.
+	 *
+	 * <p>Reads the database only, never the cache, and takes no document lock: the log is the
+	 * truth and is append-only. Both reads run in one REPEATABLE READ snapshot, so {@code lastSeq}
+	 * and the rows agree even while other ops commit. The page is checked to be gap-free
+	 * ({@code afterSeq + 1, afterSeq + 2, ...} up to {@code min(lastSeq, afterSeq + limit)}): a
+	 * client would otherwise be handed a hole and believe it was complete.
+	 *
+	 * @throws DocumentNotFoundException if the document does not exist
+	 * @throws CorruptLogException       if the stored seqs have a gap
+	 */
+	public LogPage logAfter(UUID documentId, long afterSeq, int limit) {
+		if (afterSeq < 0 || limit < 1) {
+			throw new IllegalArgumentException("afterSeq must be >= 0 and limit >= 1");
+		}
+		refuseCallersTransaction();
+		return readTx.execute(status -> {
+			long lastSeq = ops.lastSeq(documentId).orElseThrow(() -> new DocumentNotFoundException(documentId));
+			List<StoredOp> page = ops.readAfter(documentId, afterSeq, limit);
+			long expected = afterSeq + 1;
+			for (StoredOp entry : page) {
+				if (entry.seq() != expected) {
+					throw new CorruptLogException(documentId, "expected seq " + expected + " but found " + entry.seq());
+				}
+				expected++;
+			}
+			long shouldEndAt = Math.max(afterSeq, Math.min(lastSeq, afterSeq + limit));
+			if (expected - 1 != shouldEndAt) {
+				throw new CorruptLogException(documentId,
+					"page after " + afterSeq + " ends at " + (expected - 1) + " but last_seq is " + lastSeq);
+			}
+			return new LogPage(page, lastSeq);
+		});
+	}
+
+	/** See {@link #logAfter}. */
+	public record LogPage(List<StoredOp> ops, long lastSeq) {
 	}
 
 	private static void refuseCallersTransaction() {

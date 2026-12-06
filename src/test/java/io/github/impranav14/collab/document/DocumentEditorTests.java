@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -176,7 +177,7 @@ class DocumentEditorTests {
 	@Test
 	void aFailureAfterReservingTheSeqLeavesNothingBehind() {
 		var failing = new FailingAppendRepository(jdbc);
-		var editorWithFailingDatabase = new DocumentEditor(failing, new OpenDocuments(failing), transactionManager);
+		var editorWithFailingDatabase = new DocumentEditor(failing, new OpenDocuments(failing), transactionManager, List.of());
 		editorWithFailingDatabase.submit(doc, H);
 		editorWithFailingDatabase.submit(doc, I);
 
@@ -207,7 +208,7 @@ class DocumentEditorTests {
 	@Test
 	void aPipelinedOpWaitsForTheOneBeforeItInsteadOfBeingRejected() throws Exception {
 		var holding = new HoldingAppendRepository(jdbc);
-		var lockedEditor = new DocumentEditor(holding, new OpenDocuments(holding), transactionManager);
+		var lockedEditor = new DocumentEditor(holding, new OpenDocuments(holding), transactionManager, List.of());
 		assertThat(lockedEditor.submit(doc, H)).isEqualTo(new Committed(1));
 
 		holding.holdNextAppend = true;
@@ -247,7 +248,7 @@ class DocumentEditorTests {
 	@Test
 	void aResendAfterARestartIsRecognisedFromTheLog() {
 		submitAll(H, I);
-		var afterRestart = new DocumentEditor(ops, new OpenDocuments(ops), transactionManager);
+		var afterRestart = new DocumentEditor(ops, new OpenDocuments(ops), transactionManager, List.of());
 
 		assertThat(afterRestart.submit(doc, I)).isEqualTo(new Duplicate(2));
 		assertThat(afterRestart.content(doc)).isEqualTo(new DocumentEditor.Content("Hi", 2));
@@ -268,21 +269,23 @@ class DocumentEditorTests {
 			perUser.add(typingSession("user" + u, opsEach, new Random(u)));
 		}
 
-		var start = new CountDownLatch(1);
+		// All users meet before each submit, so every round has one op from each user racing for
+		// the document lock. That guarantees interleaving structurally (see the guard below); the
+		// first version relied on the scheduler and failed its guard once (Entry 068).
+		var round = new CyclicBarrier(users);
 		ExecutorService pool = Executors.newFixedThreadPool(users);
 		try {
 			List<Future<List<SubmitResult>>> futures = new ArrayList<>();
 			for (List<Operation> session : perUser) {
 				futures.add(pool.submit(() -> {
-					start.await();
 					List<SubmitResult> results = new ArrayList<>();
 					for (Operation op : session) {
+						round.await(30, TimeUnit.SECONDS);
 						results.add(editor.submit(doc, op));
 					}
 					return results;
 				}));
 			}
-			start.countDown();
 
 			List<Long> seqs = new ArrayList<>();
 			int[] userAtSeq = new int[users * opsEach + 1];
@@ -300,13 +303,16 @@ class DocumentEditorTests {
 			Collections.sort(seqs);
 			assertThat(seqs).containsExactlyElementsOf(LongStream.rangeClosed(1, users * opsEach).boxed().toList());
 
-			// Guard against a vacuous pass: the users really interleaved. Run back to back, the
-			// submitting user would change only users - 1 times along the seqs.
+			// Guard against a vacuous pass: the users really interleaved. Each round commits one op
+			// per user (a user's next op waits for the next round), so within each round of
+			// `users` consecutive seqs the user changes at least users - 1 times. Run back to back
+			// instead, it would change only users - 1 times in total.
 			int switches = 0;
 			for (int s = 2; s <= users * opsEach; s++) {
 				switches += userAtSeq[s] != userAtSeq[s - 1] ? 1 : 0;
 			}
-			assertThat(switches).as("times the submitting user changed along seq order").isGreaterThan(users * 5);
+			assertThat(switches).as("times the submitting user changed along seq order")
+				.isGreaterThanOrEqualTo((users - 1) * opsEach);
 			System.out.printf("DocumentEditorTests: %d submits, the user changed %d times along seq order%n",
 				users * opsEach, switches);
 		} finally {

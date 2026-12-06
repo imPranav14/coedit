@@ -12,9 +12,9 @@ import io.github.impranav14.collab.crdt.Operation;
  * @param op          the CRDT operation, rebuilt through its constructor, so it is re-validated
  * @param committedAt server time of the commit; for showing history, never for ordering
  */
-record StoredOp(long seq, Operation op, Instant committedAt) {
+public record StoredOp(long seq, Operation op, Instant committedAt) {
 
-	StoredOp {
+	public StoredOp {
 		Objects.requireNonNull(op, "op");
 		Objects.requireNonNull(committedAt, "committedAt");
 	}

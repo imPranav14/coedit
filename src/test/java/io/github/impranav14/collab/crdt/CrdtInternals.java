@@ -19,4 +19,19 @@ public final class CrdtInternals {
 	public static List<?> elements(RgaDocument document) {
 		return document.elements();
 	}
+
+	/** A local replica's full element list, comparable with {@link #elements(RgaDocument)}. */
+	public static List<?> elements(LocalReplica replica) {
+		return replica.elements();
+	}
+
+	/** The same list as public records, for code that needs the fields (e.g. fixture export). */
+	public static List<ElementView> elementViews(RgaDocument document) {
+		return document.elements().stream()
+			.map(e -> new ElementView(e.id(), e.after(), e.codePoint(), e.deleted()))
+			.toList();
+	}
+
+	public record ElementView(OpId id, OpId after, int codePoint, boolean deleted) {
+	}
 }

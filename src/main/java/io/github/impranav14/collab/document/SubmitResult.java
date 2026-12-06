@@ -7,7 +7,7 @@ import io.github.impranav14.collab.crdt.ApplyResult;
 /**
  * What happened to one submitted op. Phase 5 turns this into the reply to the client.
  */
-sealed interface SubmitResult {
+public sealed interface SubmitResult {
 
 	/** Newly committed at {@code seq}: durable, and applied to the in-memory replica. */
 	record Committed(long seq) implements SubmitResult {

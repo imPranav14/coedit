@@ -80,7 +80,7 @@ class ReplayMeasurementTests {
 			assertThat(replica.visibleLength()).isEqualTo(inserts - deletes);
 
 			// The whole path a restarted server takes: fresh memory, one read-only transaction, checks.
-			var restarted = new DocumentEditor(ops, new OpenDocuments(ops), transactionManager);
+			var restarted = new DocumentEditor(ops, new OpenDocuments(ops), transactionManager, List.of());
 			long t3 = System.nanoTime();
 			DocumentEditor.Content content = restarted.content(doc);
 			long t4 = System.nanoTime();

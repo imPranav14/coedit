@@ -109,6 +109,20 @@ class OpLogRepository {
 	 * would avoid it but must keep a connection and transaction open while the caller works.
 	 * Kept simple until increment 5 measures replay (D-035).
 	 */
+	/**
+	 * Up to {@code limit} ops with {@code seq > afterSeq}, in seq order: one page of catch-up
+	 * (D-042). Uses the primary key {@code (document_id, seq)}, so it costs the page, not the log.
+	 */
+	List<StoredOp> readAfter(UUID documentId, long afterSeq, int limit) {
+		return jdbc.sql("SELECT " + COLUMNS + " FROM document_ops"
+				+ " WHERE document_id = :doc AND seq > :afterSeq ORDER BY seq LIMIT :limit")
+			.param("doc", documentId)
+			.param("afterSeq", afterSeq)
+			.param("limit", limit)
+			.query(OpLogRepository::mapRow)
+			.list();
+	}
+
 	List<StoredOp> readAll(UUID documentId) {
 		return jdbc.sql("SELECT " + COLUMNS + " FROM document_ops WHERE document_id = :doc ORDER BY seq")
 			.param("doc", documentId)

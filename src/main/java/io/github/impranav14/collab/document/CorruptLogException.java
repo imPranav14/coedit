@@ -8,7 +8,7 @@ import java.util.UUID;
  * then refused (nothing is cached), because serving a partly rebuilt document would show users
  * text that the log does not support. Recovering needs a person: the log is the source of truth.
  */
-class CorruptLogException extends RuntimeException {
+public class CorruptLogException extends RuntimeException {
 
 	CorruptLogException(UUID documentId, String problem) {
 		super("operation log of document " + documentId + " is corrupt: " + problem);

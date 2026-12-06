@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>collab-editor</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0 auto; max-width: 52rem; padding: 1rem; }
+    textarea { width: 100%; box-sizing: border-box; height: 60vh; font: 1rem/1.5 ui-monospace, monospace; padding: .75rem; }
+    #status { font-size: .85rem; opacity: .75; margin: .5rem 0; }
+    #share { width: 100%; box-sizing: border-box; font-size: .8rem; }
+    form { margin: .75rem 0; display: flex; gap: .5rem; }
+    form input { flex: 1; }
+    .error { color: #c0392b; }
+  </style>
+  <!-- Vendored STOMP client (D-039): defines the global StompJs. -->
+  <script src="vendor/stompjs-7.5.0/stomp.umd.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <h1>collab-editor</h1>
+
+  <section id="picker" hidden>
+    <form id="create">
+      <input id="title" required maxlength="200" placeholder="Title of a new document">
+      <button>Create</button>
+    </form>
+    <form id="open">
+      <input id="doc-id" required placeholder="Document ID to open">
+      <button>Open</button>
+    </form>
+    <p id="picker-error" class="error"></p>
+  </section>
+
+  <section id="editor" hidden>
+    <h2 id="doc-title"></h2>
+    <label>Share this link (open it in another tab or browser to edit together):
+      <input id="share" readonly>
+    </label>
+    <p id="status">connecting…</p>
+    <textarea id="text" spellcheck="false" aria-label="Document text"></textarea>
+  </section>
+</body>
+</html>

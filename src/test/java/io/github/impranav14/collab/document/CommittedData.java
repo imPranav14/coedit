@@ -14,12 +14,12 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * once without row-by-row FK checks. Production never deletes ops (the log is append-only), so the
  * schema has no index for this; deleting documents or compacting logs would need one.
  */
-final class CommittedData {
+public final class CommittedData {
 
 	private CommittedData() {
 	}
 
-	static void deleteAll(JdbcClient jdbc) {
+	public static void deleteAll(JdbcClient jdbc) {
 		jdbc.sql("TRUNCATE document_ops, documents").update();
 	}
 }

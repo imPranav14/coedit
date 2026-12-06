@@ -3,6 +3,7 @@ package io.github.impranav14.collab.document;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.UUID;
 
 import io.github.impranav14.collab.IntegrationTest;
@@ -119,7 +120,7 @@ class CorruptLogTests {
 	void anInvalidatedCacheIsRebuiltToTheSameState() {
 		editor.submit(doc, new Delete(new OpId(4, "b"), B.id()));
 		OpenDocuments openDocuments = new OpenDocuments(ops);
-		var own = new DocumentEditor(ops, openDocuments, transactionManager);
+		var own = new DocumentEditor(ops, openDocuments, transactionManager, List.of());
 		DocumentEditor.Content before = own.content(doc);
 		OpenDocuments.Holder holder = openDocuments.holder(doc);
 		Object elementsBefore;
@@ -145,7 +146,7 @@ class CorruptLogTests {
 	/** An editor with empty memory, as after a restart, sharing the real database. */
 	private Restarted freshEditor() {
 		var openDocuments = new OpenDocuments(ops);
-		return new Restarted(new DocumentEditor(ops, openDocuments, transactionManager), openDocuments);
+		return new Restarted(new DocumentEditor(ops, openDocuments, transactionManager, List.of()), openDocuments);
 	}
 
 	private boolean isLoaded(OpenDocuments openDocuments) {

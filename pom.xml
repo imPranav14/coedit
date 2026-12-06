@@ -47,6 +47,11 @@
 			<groupId>org.flywaydb</groupId>
 			<artifactId>flyway-database-postgresql</artifactId>
 		</dependency>
+		<!-- WebSocket endpoint + STOMP messaging (spring-websocket, spring-messaging): live editing (Phase 5, D-043). -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-websocket</artifactId>
+		</dependency>
 		<!-- The PostgreSQL JDBC driver; needed only at runtime (our code uses JDBC interfaces). -->
 		<dependency>
 			<groupId>org.postgresql</groupId>
@@ -62,6 +67,12 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- Boot 4's per-technology test starter for WebSocket (paired with the starter above by Initializr). -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-websocket-test</artifactId>
 			<scope>test</scope>
 		</dependency>
 		<!-- @ServiceConnection: wires a Testcontainers container's URL and credentials into the app (D-019). -->
