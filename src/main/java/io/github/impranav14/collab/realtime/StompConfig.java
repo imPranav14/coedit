@@ -1,6 +1,11 @@
 package io.github.impranav14.collab.realtime;
 
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
@@ -33,8 +38,15 @@ import org.springframework.web.socket.server.standard.ServletServerContainerFact
  * published, so broadcasts published in seq order (D-043) arrive in seq order.</li>
  * </ul>
  *
- * <p>Not yet: heartbeats (a dead connection is noticed late; Phase 6 needs them for presence),
- * rate limits (Phase 9), origin restrictions beyond
+ * <p><b>Heartbeats</b> (Phase 6, D-061): every {@code collab.stomp.heartbeat} (10 s) in both
+ * directions. Without them a connection whose other end vanished (laptop lid closed, network
+ * gone) looks open until TCP gives up, which can take many minutes; with them, the broker closes a
+ * session that has gone silent, Spring publishes {@code SessionDisconnectEvent}, and presence
+ * removes the participant. The broker sends and checks heartbeats on a {@code TaskScheduler}; it
+ * reuses the {@code messageBrokerTaskScheduler} bean that {@code @EnableWebSocketMessageBroker}
+ * defines, injected lazily because that bean is created by the same configuration being set up here.
+ *
+ * <p>Not yet: rate limits (Phase 9), origin restrictions beyond
  * Spring's same-origin default (Phase 9).
  */
 @Configuration
@@ -51,9 +63,15 @@ class StompConfig implements WebSocketMessageBrokerConfigurer {
 	static final int MAX_MESSAGE_BYTES = 64 * 1024;
 
 	private final ReplicaHandshake replicaHandshake;
+	private final TaskScheduler brokerScheduler;
+	private final Duration heartbeat;
 
-	StompConfig(ReplicaHandshake replicaHandshake) {
+	StompConfig(ReplicaHandshake replicaHandshake,
+		@Lazy @Qualifier("messageBrokerTaskScheduler") TaskScheduler brokerScheduler,
+		@Value("${collab.stomp.heartbeat}") Duration heartbeat) {
 		this.replicaHandshake = replicaHandshake;
+		this.brokerScheduler = brokerScheduler;
+		this.heartbeat = heartbeat;
 	}
 
 	@Override
@@ -81,7 +99,12 @@ class StompConfig implements WebSocketMessageBrokerConfigurer {
 
 	@Override
 	public void configureMessageBroker(MessageBrokerRegistry registry) {
-		registry.enableSimpleBroker("/topic", "/queue");
+		long millis = heartbeat.toMillis();
+		registry.enableSimpleBroker("/topic", "/queue")
+			// {how often the server sends, how often it expects the client to}; the client proposes its
+			// own pair in CONNECT and each direction uses the larger value of the two.
+			.setHeartbeatValue(new long[] {millis, millis})
+			.setTaskScheduler(brokerScheduler);
 		registry.setApplicationDestinationPrefixes("/app");
 		registry.setUserDestinationPrefix("/user");
 		registry.setPreservePublishOrder(true);

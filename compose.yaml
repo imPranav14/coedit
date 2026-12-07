@@ -1,5 +1,5 @@
 # Local development infrastructure. Start it yourself with `docker compose up -d --wait` (D-011).
-# The app does not connect to these yet: Postgres arrives in Phase 2, Redis in Phase 6.
+# The app uses Postgres (the operation log) and Redis (presence only; the app still edits without it).
 # The project name must be unique on this machine: Compose prefixes containers, networks and
 # volumes with it. An older project already uses "collab-editor" (journal Entry 010).
 name: collab-editor-v2

@@ -13,6 +13,12 @@
     form { margin: .75rem 0; display: flex; gap: .5rem; }
     form input { flex: 1; }
     .error { color: #c0392b; }
+    #people { display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap; font-size: .9rem; }
+    #participants { list-style: none; display: flex; gap: .75rem; padding: 0; margin: 0; }
+    .swatch { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; margin-right: .3rem; }
+    #mirror { white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.5 ui-monospace, monospace;
+      border: 1px dashed color-mix(in srgb, currentColor 30%, transparent); padding: .75rem; min-height: 3rem; }
+    .caret { border-left: 2px solid; margin: 0 -1px; }
   </style>
   <!-- Vendored STOMP client (D-039): defines the global StompJs. -->
   <script src="vendor/stompjs-7.5.0/stomp.umd.min.js"></script>
@@ -39,7 +45,15 @@
       <input id="share" readonly>
     </label>
     <p id="status">connecting…</p>
+    <div id="people">
+      <label>Your name: <input id="name" maxlength="40" size="16"></label>
+      <span>Also here:</span>
+      <ul id="participants"></ul>
+      <span id="presence-status" class="error"></span>
+    </div>
     <textarea id="text" spellcheck="false" aria-label="Document text"></textarea>
+    <p>Others' carets and selections (read-only view):</p>
+    <div id="mirror" aria-label="Other participants' carets and selections"></div>
   </section>
 </body>
 </html>

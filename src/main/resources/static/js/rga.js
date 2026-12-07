@@ -203,6 +203,31 @@ export class RgaDocument {
     return null;
   }
 
+  /**
+   * The number of visible elements strictly before the element `id` (deleted or not): the caret
+   * position right before it. An unknown ID, or HEAD (null: nothing is before the start), gives
+   * null. O(n). Used for selection starts, which are anchored to their first character (D-060).
+   */
+  positionBefore(id) {
+    if (id === null) {
+      return null;
+    }
+    const key = idKey(id);
+    if (!this.#index.has(key)) {
+      return null;
+    }
+    let count = 0;
+    for (let n = this.#head.next; n !== null; n = n.next) {
+      if (idKey(n.id) === key) {
+        return count;
+      }
+      if (!n.deleted) {
+        count++;
+      }
+    }
+    return null;
+  }
+
   /** The full state in document order, tombstones included; the same fields as Java's Element. */
   elements() {
     const out = [];

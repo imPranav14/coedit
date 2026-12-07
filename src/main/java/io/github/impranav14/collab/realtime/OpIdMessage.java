@@ -11,9 +11,9 @@ import io.github.impranav14.collab.crdt.OpId;
  *
  * <p>Lamport values are at most 2^53 - 1 (D-026), so a JavaScript number holds them exactly.
  */
-record OpIdMessage(long lamport, String replica) {
+public record OpIdMessage(long lamport, String replica) {
 
-	static OpIdMessage from(OpId id) {
+	public static OpIdMessage from(OpId id) {
 		if (id.isHead()) {
 			throw new IllegalArgumentException("HEAD is written as null, not as an op ID");
 		}
@@ -29,7 +29,7 @@ record OpIdMessage(long lamport, String replica) {
 	 * @throws IllegalArgumentException if the replica is missing or either part is out of range;
 	 *         the {@link OpId} constructor applies the same rules as everywhere else
 	 */
-	OpId toOpId() {
+	public OpId toOpId() {
 		if (replica == null) {
 			throw new IllegalArgumentException("op ID has no replica");
 		}

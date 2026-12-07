@@ -25,7 +25,7 @@ import org.springframework.web.socket.messaging.SessionDisconnectEvent;
  * the session's user with each connect and disconnect event.
  */
 @Component
-class ReplicaSessions {
+public class ReplicaSessions {
 
 	private static final Logger log = LoggerFactory.getLogger(ReplicaSessions.class);
 
@@ -59,7 +59,7 @@ class ReplicaSessions {
 	}
 
 	/** Whether {@code sessionId} is the session currently allowed to submit for {@code replicaId}. */
-	boolean isCurrent(String replicaId, String sessionId) {
+	public boolean isCurrent(String replicaId, String sessionId) {
 		return sessionId != null && sessionId.equals(currentSession.get(replicaId));
 	}
 }

@@ -40,7 +40,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Waiting is always "until a message arrives" ({@code poll} with a generous timeout that only
  * matters when something is broken), never "for a fixed time".
  */
-final class StompTestClient implements AutoCloseable {
+public final class StompTestClient implements AutoCloseable {
 
 	private static final JsonMapper json = JsonMapper.builder().build();
 	private static final long WAIT_SECONDS = 10;
@@ -55,7 +55,7 @@ final class StompTestClient implements AutoCloseable {
 	}
 
 	/** Connects with the given replica ID and subscribes to this session's acks. */
-	static StompTestClient connect(int port, String replicaId) throws Exception {
+	public static StompTestClient connect(int port, String replicaId) throws Exception {
 		WebSocketStompClient client = newClient();
 		StompSession session = connectAsync(client, port, replicaId).get(WAIT_SECONDS, TimeUnit.SECONDS);
 		var testClient = new StompTestClient(client, session);
@@ -95,23 +95,28 @@ final class StompTestClient implements AutoCloseable {
 
 	/** Subscribes to a document's broadcasts; returns the queue they arrive in, as JSON. */
 	BlockingQueue<JsonNode> subscribe(UUID documentId) {
+		return subscribeTo(BroadcastingCommitListener.topic(documentId));
+	}
+
+	/** Subscribes to any destination (Phase 6: presence topics); messages arrive as JSON. */
+	public BlockingQueue<JsonNode> subscribeTo(String destination) {
 		BlockingQueue<JsonNode> queue = new LinkedBlockingQueue<>();
-		session.subscribe(BroadcastingCommitListener.topic(documentId), collectInto(queue));
+		session.subscribe(destination, collectInto(queue));
 		return queue;
 	}
 
-	void send(UUID documentId, Operation... ops) {
+	public void send(UUID documentId, Operation... ops) {
 		List<OpMessage> messages = java.util.Arrays.stream(ops).map(OpMessage::from).toList();
 		session.send("/app/docs/" + documentId + "/ops", new OpBatch(messages));
 	}
 
 	/** Sends exactly these bytes as a JSON message, for malformed-input tests. */
-	void sendRaw(String destination, String jsonText) {
+	public void sendRaw(String destination, String jsonText) {
 		session.send(destination, new RawJson(jsonText));
 	}
 
 	/** The next ack for this session, as JSON (fails if none arrives). */
-	JsonNode nextAckJson() throws InterruptedException {
+	public JsonNode nextAckJson() throws InterruptedException {
 		return next(acks, "ack");
 	}
 
@@ -125,13 +130,13 @@ final class StompTestClient implements AutoCloseable {
 	 * sent earlier is registered. And since each client receives in publication order, anything
 	 * published to this client before the barrier's ack has already arrived.
 	 */
-	void sync(UUID documentId) throws InterruptedException {
+	public void sync(UUID documentId) throws InterruptedException {
 		send(documentId);
 		Ack ack = nextAck();
 		assertThat(ack.results()).as("barrier ack (empty batch)").isEmpty();
 	}
 
-	static JsonNode next(BlockingQueue<JsonNode> queue, String what) throws InterruptedException {
+	public static JsonNode next(BlockingQueue<JsonNode> queue, String what) throws InterruptedException {
 		JsonNode node = queue.poll(WAIT_SECONDS, TimeUnit.SECONDS);
 		assertThat(node).as("expected a %s within %d s", what, WAIT_SECONDS).isNotNull();
 		return node;
@@ -145,7 +150,7 @@ final class StompTestClient implements AutoCloseable {
 		return json.treeToValue(node, Broadcast.class);
 	}
 
-	boolean isConnected() {
+	public boolean isConnected() {
 		return session.isConnected();
 	}
 

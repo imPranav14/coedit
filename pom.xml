@@ -52,6 +52,11 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-websocket</artifactId>
 		</dependency>
+		<!-- Redis client (Spring Data Redis + Lettuce): presence state, leases and their expiry (Phase 6, D-057). -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis</artifactId>
+		</dependency>
 		<!-- The PostgreSQL JDBC driver; needed only at runtime (our code uses JDBC interfaces). -->
 		<dependency>
 			<groupId>org.postgresql</groupId>
@@ -73,6 +78,12 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-websocket-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- Boot 4's test starter for Redis, paired with the starter above. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis-test</artifactId>
 			<scope>test</scope>
 		</dependency>
 		<!-- @ServiceConnection: wires a Testcontainers container's URL and credentials into the app (D-019). -->

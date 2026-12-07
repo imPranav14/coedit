@@ -2,11 +2,12 @@
 
 A real-time collaborative plain-text editor built with Spring Boot: a sequence CRDT, an event-sourced operation log in PostgreSQL, and Redis for presence and syncing between instances.
 
-**Status: Phase 5 of 10 (real-time collaboration).**
+**Status: Phase 6 of 10 (presence, cursors and selections).**
 - Several people can edit one plain-text document live in their browsers. Each tab keeps a CRDT replica (RGA), sends its edits over a WebSocket (STOMP), and receives everyone else's.
 - The server stores every accepted edit in an append-only log in PostgreSQL, with a gapless sequence number, and rebuilds documents by replaying it (`docs/PERSISTENCE.md`).
 - Tabs that reconnect catch up over HTTP (`docs/MESSAGING.md`).
-- Not yet: presence and other users' cursors (Phase 6), more than one server instance (Phase 7), authentication (Phase 9).
+- Everyone sees who else is in the document and where their caret and selection are, kept in Redis with expiring leases (`docs/PRESENCE.md`). Editing works without Redis; only presence degrades.
+- Not yet: more than one server instance (Phase 7), authentication (Phase 9).
 
 ## Prerequisites
 
@@ -15,7 +16,7 @@ A real-time collaborative plain-text editor built with Spring Boot: a sequence C
 | JDK | 25 | `java -version` |
 | Docker Desktop, with Compose v2 | Docker 27+, Compose 2.31+ | `docker compose version` |
 
-Docker must be **running** both to run the app (its PostgreSQL runs in Compose) and to run the tests (they start their own PostgreSQL).
+Docker must be **running** both to run the app (its PostgreSQL and Redis run in Compose) and to run the tests (they start their own PostgreSQL and Redis).
 
 You don't need Maven installed. `./mvnw` downloads the pinned Maven version (3.10.2) on first use.
 
@@ -27,7 +28,7 @@ You don't need Maven installed. `./mvnw` downloads the pinned Maven version (3.1
 
 This compiles the code, runs the tests and packages `target/collab-editor-0.0.1-SNAPSHOT.jar`.
 
-The tests use [Testcontainers](https://testcontainers.com/) to start a throwaway `postgres:18.7-alpine` container. They don't touch the Compose database. The first run downloads the image.
+The tests use [Testcontainers](https://testcontainers.com/) to start throwaway `postgres:18.7-alpine` and `redis:8.12.0-alpine` containers. They don't touch the Compose services. The first run downloads the images.
 
 The CRDT engine's tests are plain JUnit and don't need Docker. To run only them:
 
@@ -53,13 +54,14 @@ docker compose up -d --wait
 Then:
 1. Open http://localhost:8080, create a document, and open the share link in a second tab or browser.
 2. Type in both. The status line shows the connection, the last applied sequence number, and how many of your edits are still unacknowledged.
+3. Set a name in each tab. Each tab lists the others; the dashed pane under the text shows their carets and selections in their colors.
 
 ## JavaScript tests
 
 The browser code is plain ES modules in `src/main/resources/static/js/`, with no build step. Its tests use Node's built-in runner (Node 22 or newer; no npm packages):
 
 ```sh
-node --test 'src/test/js/*.test.mjs'          # CRDT port vs. Java golden cases, sync logic, diffing
+node --test 'src/test/js/*.test.mjs'          # CRDT port vs. Java golden cases, sync logic, diffing, presence
 ```
 
 The end-to-end tests run the browser modules against a running app (start it as above first):
@@ -74,7 +76,7 @@ To measure a 10,000-character paste: `./mvnw test -Dtest=ConcurrentClientsTests 
 
 ## Run the app
 
-Start PostgreSQL first. The app refuses to start without it.
+Start PostgreSQL first. The app refuses to start without it. Redis is optional for editing: without it the app starts and edits, and presence reports itself unavailable.
 
 ```sh
 docker compose up -d --wait
@@ -91,7 +93,7 @@ To run on another port, for example a second instance:
 SERVER_PORT=8081 ./mvnw spring-boot:run
 ```
 
-Only the `health` Actuator endpoint is exposed over HTTP. Other endpoints, such as `/actuator/env`, return 404 on purpose.
+Only the `health` Actuator endpoint is exposed over HTTP. Other endpoints, such as `/actuator/env`, return 404 on purpose. `/actuator/health` includes Redis and reports DOWN without it; `/actuator/health/readiness` ignores Redis, because editing still works.
 
 ## API
 
@@ -173,11 +175,12 @@ docker compose down             # remove the containers, keep the data
 
 ⚠️ `docker compose down -v` also **deletes the Postgres data volume**. Use it only when you want a clean database.
 
-The app doesn't use Redis yet; Redis arrives in Phase 6. To inspect the services:
+The app uses Redis for presence only (keys `presence:doc:{id}` and `presence:leases`, see `docs/PRESENCE.md`). To inspect the services:
 
 ```sh
 docker compose exec postgres psql -h localhost -U collab -d collab
 docker compose exec redis redis-cli
+docker compose exec redis redis-cli ZRANGE presence:leases 0 -1 WITHSCORES   # who has a live lease
 ```
 
 Redis runs with persistence turned off on purpose. It holds only temporary data, so a restart starts empty.
@@ -188,7 +191,7 @@ Redis runs with persistence turned off on purpose. It holds only temporary data,
 |---|---|---|
 | App | `localhost:8080` | `SERVER_PORT` |
 | Postgres | `127.0.0.1:5434` (5432 inside the container) | `POSTGRES_HOST_PORT` |
-| Redis | `127.0.0.1:6379` | — |
+| Redis | `127.0.0.1:6379` | `REDIS_HOST`, `REDIS_PORT` (app side) |
 
 Postgres and Redis are bound to `127.0.0.1`, so other machines on your network can't reach them.
 
@@ -196,6 +199,8 @@ Postgres and Redis are bound to `127.0.0.1`, so other machines on your network c
 
 - **App:** defaults are in `src/main/resources/application.properties`. Environment variables override them; for example, `SERVER_PORT` overrides `server.port`.
 - **Database connection:** the app reads the same variables as Compose: `POSTGRES_HOST_PORT`, `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`. The defaults match `compose.yaml`.
+- **Redis connection:** `REDIS_HOST` and `REDIS_PORT` (defaults `localhost:6379`). Commands time out after 500 ms.
+- **Presence timings:** `collab.presence.lease` (30 s), `collab.presence.renew-interval` (10 s), `collab.presence.reap-interval` (5 s), `collab.stomp.heartbeat` (10 s).
 - **Containers:** `compose.yaml` reads an optional `.env` file (git-ignored) with the same four variables.
 - **Secrets:** the built-in defaults are **for local development only**. Don't put real secrets in this repository.
 
