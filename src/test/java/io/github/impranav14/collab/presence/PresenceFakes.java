@@ -87,7 +87,7 @@ final class PresenceFakes {
 		final List<String> published = Collections.synchronizedList(new ArrayList<>());
 
 		Events() {
-			super(null);
+			super(null, null);
 		}
 
 		@Override

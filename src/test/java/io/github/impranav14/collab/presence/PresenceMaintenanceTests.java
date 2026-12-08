@@ -4,6 +4,7 @@ import static io.github.impranav14.collab.presence.PresenceFakes.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+import io.github.impranav14.collab.cluster.InstanceId;
 import io.github.impranav14.collab.presence.LocalPresence.Key;
 import io.github.impranav14.collab.presence.PresenceStore.Reaped;
 import java.util.ArrayList;
@@ -30,7 +31,7 @@ class PresenceMaintenanceTests {
 
 	@BeforeEach
 	void setUp() {
-		local = new LocalPresence();
+		local = new LocalPresence(new InstanceId());
 		store = new PresenceFakes.Store();
 		events = new PresenceFakes.Events();
 		writer = new PresenceFakes.Writer(local);

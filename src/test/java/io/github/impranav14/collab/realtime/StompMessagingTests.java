@@ -168,8 +168,10 @@ class StompMessagingTests {
 			OpResult.committed(OpIdMessage.from(h.id()), 1),
 			OpResult.rejected(OpIdMessage.from(afterAGhost.id()), Reason.MISSING_DEPENDENCY, "(9,dave)"),
 			OpResult.committed(OpIdMessage.from(i.id()), 2),
+			// Since Phase 7 (D-063) the op-ID lookup in the log runs before the in-memory check, so the
+			// forgery is caught by the log's uniqueness rule; still "invalid", with that rule's wording.
 			OpResult.rejected(OpIdMessage.from(forged.id()), Reason.INVALID,
-				"id (2," + a + ") is already used by a different insert"),
+				"op id (2," + a + ") is already used by a different op"),
 			OpResult.rejected(OpIdMessage.from(notMine.id()), Reason.REPLICA_MISMATCH,
 				"op belongs to replica someoneElse, this session is " + a));
 	}

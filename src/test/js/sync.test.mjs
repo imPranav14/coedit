@@ -228,3 +228,69 @@ test('acks remove exactly the acknowledged ops from pending', async () => {
   await connect(sync, server);
   assert.deepEqual(server.sent[1].map((op) => idKey(op.id)), [ops[0], ops[2]].map((op) => idKey(op.id)));
 });
+
+// --- Phase 7: the idle re-check (D-065) ---------------------------------------------------------
+
+/** A DocSync with the idle re-check on, a fake clock, and every timer kept for the test to run. */
+function idleSetup() {
+  const server = fakeServer();
+  const replica = new LocalReplica('me');
+  const timers = [];
+  let clock = 0;
+  const sync = new DocSync({
+    replica,
+    send: (ops) => server.sent.push(ops),
+    fetchPage: (afterSeq) => server.fetchPage(afterSeq),
+    view: { beforeChange() {}, afterChange() {} },
+    onResync: () => {},
+    setTimer: (fn, ms) => timers.push({ fn, ms }),
+    idleCheckMs: 1000,
+    now: () => clock,
+  });
+  return { server, replica, sync, timers, advance: (ms) => { clock += ms; } };
+}
+
+test('idle re-check: an op whose broadcast was lost is found after a quiet interval', async () => {
+  const { server, replica, sync, timers, advance } = idleSetup();
+  await connect(sync, server);
+  assert.equal(timers.length, 1, 'one idle timer per connection');
+  assert.equal(timers[0].ms, 1000);
+
+  othersType(server, new LocalReplica('w'), 'x');      // committed, but the broadcast never arrives
+  const fetchesBefore = server.fetches;
+  advance(1000);
+  timers[0].fn();
+  await flush();
+
+  assert.equal(server.fetches, fetchesBefore + 1);
+  assert.equal(replica.text(), 'x');
+  assert.equal(sync.lastSeq, 1);
+  assert.equal(timers.length, 2, 'and the next check is scheduled');
+});
+
+test('idle re-check: nothing is fetched while broadcasts keep arriving', async () => {
+  const { server, sync, timers, advance } = idleSetup();
+  const writer = new LocalReplica('w');
+  await connect(sync, server);
+  const fetchesBefore = server.fetches;
+  advance(900);
+  othersType(server, writer, 'a').forEach((e) => sync.onBroadcast(e));
+  advance(100);                                         // 1000 since connecting, only 100 since the broadcast
+  timers[0].fn();
+  await flush();
+  assert.equal(server.fetches, fetchesBefore);
+});
+
+test('idle re-check: an old connection\'s timer does nothing after a reconnect', async () => {
+  const { server, sync, timers, advance } = idleSetup();
+  await connect(sync, server);
+  sync.disconnected();
+  await connect(sync, server);
+  const fetchesBefore = server.fetches;
+  const timersBefore = timers.length;
+  advance(5000);
+  timers[0].fn();                                       // the first connection's chain
+  await flush();
+  assert.equal(server.fetches, fetchesBefore, 'no fetch');
+  assert.equal(timers.length, timersBefore, 'and it does not reschedule itself');
+});

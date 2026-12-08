@@ -4,6 +4,7 @@ import static io.github.impranav14.collab.presence.PresenceFakes.eventually;
 import static io.github.impranav14.collab.presence.PresenceFakes.state;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.impranav14.collab.cluster.InstanceId;
 import io.github.impranav14.collab.presence.LocalPresence.Key;
 import io.github.impranav14.collab.presence.PresenceStore.PutResult;
 import java.util.List;
@@ -31,7 +32,7 @@ class PresenceWriterTests {
 
 	@BeforeEach
 	void setUp() {
-		local = new LocalPresence();
+		local = new LocalPresence(new InstanceId());
 		store = new PresenceFakes.Store();
 		events = new PresenceFakes.Events();
 		writer = new PresenceWriter(store, local, events, PresenceFakes.PROPERTIES);

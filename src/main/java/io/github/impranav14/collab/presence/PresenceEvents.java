@@ -1,14 +1,16 @@
 package io.github.impranav14.collab.presence;
 
+import io.github.impranav14.collab.cluster.ClusterBus;
 import io.github.impranav14.collab.presence.PresenceMessages.Left;
+import io.github.impranav14.collab.presence.PresenceMessages.PresenceEvent;
 import io.github.impranav14.collab.presence.PresenceMessages.StoredPresence;
 import java.util.UUID;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * Publishes presence events to {@code /topic/docs/{documentId}/presence} on this instance's broker
- * (Phase 6: one instance; Phase 7 adds delivery to other instances).
+ * Publishes presence events to {@code /topic/docs/{documentId}/presence}: on this instance's broker
+ * at once, and to the other instances through {@link ClusterBus} (Phase 7).
  *
  * <p>Publishing only hands the message to the broker; it never waits for Redis or for any client.
  */
@@ -16,9 +18,16 @@ import org.springframework.stereotype.Component;
 class PresenceEvents {
 
 	private final SimpMessagingTemplate messaging;
+	private final ClusterBus bus;
 
-	PresenceEvents(SimpMessagingTemplate messaging) {
+	PresenceEvents(SimpMessagingTemplate messaging, ClusterBus bus) {
 		this.messaging = messaging;
+		this.bus = bus;
+	}
+
+	private void send(UUID documentId, PresenceEvent event) {
+		messaging.convertAndSend(topic(documentId), event);
+		bus.publish(topic(documentId), event);
 	}
 
 	static String topic(UUID documentId) {
@@ -26,7 +35,7 @@ class PresenceEvents {
 	}
 
 	void update(UUID documentId, StoredPresence state) {
-		messaging.convertAndSend(topic(documentId), state.toEvent());
+		send(documentId, state.toEvent());
 	}
 
 	/**
@@ -34,6 +43,6 @@ class PresenceEvents {
 	 *                lease lapsed (it may come back with the same version, which must not be refused)
 	 */
 	void left(UUID documentId, String replicaId, Long version) {
-		messaging.convertAndSend(topic(documentId), new Left(replicaId, version));
+		send(documentId, new Left(replicaId, version));
 	}
 }

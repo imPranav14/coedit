@@ -27,14 +27,27 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>The protocol for one op, all inside the document's lock ({@code synchronized (holder)}):
  * <ol>
  * <li>Make sure the in-memory replica is loaded (replay the log on first use).</li>
- * <li>{@code check} the op against memory, changing nothing. Missing dependency or invalid:
- * reject now; no transaction, no seq used.</li>
- * <li>One transaction: reserve the next seq (this locks the document row, D-029), look the op ID up
- * (D-031), then either roll back and report a duplicate, or append the op. COMMIT.</li>
+ * <li>One transaction:
+ *   <ol>
+ *   <li>reserve the next seq N (this locks the document row, D-029);</li>
+ *   <li><b>catch the replica up</b> (Phase 7, D-063): another instance may have committed ops this
+ *   instance's memory hasn't seen. Holding the row lock, every seq below N is committed, so reading
+ *   {@code (lastSeq, N-1]} from the log and applying it makes memory exactly the log's prefix;</li>
+ *   <li>look the op ID up (D-031): a duplicate rolls back;</li>
+ *   <li>{@code check} the op against the now-current memory, changing nothing: missing dependency
+ *   or invalid rolls back (no seq used; D-030 amended: it costs a short transaction now);</li>
+ *   <li>append the op. COMMIT.</li>
+ *   </ol></li>
  * <li>Only after COMMIT: apply the op to memory, so memory is never ahead of the log.</li>
  * <li>Still under the lock: tell every {@link CommitListener} (D-043), so they hear about a
- * document's ops in seq order and only once they are durable.</li>
+ * document's ops in seq order and only once they are durable. Ops caught up from other instances
+ * are not announced again: their own instance announced them.</li>
  * </ol>
+ *
+ * <p><b>Why check inside the transaction (Phase 7).</b> With one instance, memory was always
+ * current, so checking before the transaction was safe and free. With several, memory can be
+ * behind: an op building on a character committed through another instance would have been
+ * rejected as a missing dependency. Only after taking the row lock can we know memory is complete.
  *
  * <p><b>Why the Java lock wraps the transaction.</b> Memory must apply ops in seq order. With
  * {@code @Transactional}, the proxy commits after the method returns, so a lock inside the method
@@ -97,16 +110,13 @@ public class DocumentEditor {
 		synchronized (holder) {
 			ensureLoaded(documentId, holder);
 
-			// Cheap rejections first: no transaction, no seq consumed.
-			ApplyResult expected = holder.replica.check(op);
-			if (expected instanceof ApplyResult.MissingDependency || expected instanceof ApplyResult.Invalid) {
-				return new Rejected(expected);
-			}
-
+			ApplyResult[] checked = new ApplyResult[1];
 			SubmitResult outcome = writeTx.execute(status -> {
-				// Reserve first: from here until COMMIT the document row is locked, so the lookup
-				// below cannot race another instance submitting the same op (Phase 7).
+				// Reserve first: from here until COMMIT the document row is locked, so no other
+				// instance can commit for this document, and every smaller seq is already committed.
 				long seq = ops.nextSeq(documentId).orElseThrow(() -> new DocumentNotFoundException(documentId));
+				catchUp(documentId, holder, seq - 1);
+
 				Optional<StoredOp> existing = ops.findByOpId(documentId, op.id());
 				if (existing.isPresent()) {
 					status.setRollbackOnly(); // give the seq back: no gap
@@ -114,12 +124,19 @@ public class DocumentEditor {
 						? new Duplicate(existing.get().seq())
 						: new Rejected(new ApplyResult.Invalid("op id " + op.id() + " is already used by a different op"));
 				}
+				ApplyResult expected = holder.replica.check(op);
+				if (expected instanceof ApplyResult.MissingDependency || expected instanceof ApplyResult.Invalid) {
+					status.setRollbackOnly();
+					return new Rejected(expected);
+				}
+				checked[0] = expected;
 				ops.append(documentId, seq, op);
 				return new Committed(seq);
 			});
 			// COMMIT has happened (or the transaction rolled back, for a duplicate or rejection).
 
 			if (outcome instanceof Committed(long seq)) {
+				ApplyResult expected = checked[0];
 				ApplyResult applied = holder.replica.apply(op);
 				if (applied.equals(expected)) {
 					holder.lastSeq = seq;
@@ -151,13 +168,54 @@ public class DocumentEditor {
 		}
 	}
 
-	/** The current text and the seq it reflects, loading the document if needed. */
+	/**
+	 * The current text and the seq it reflects, loading the document if needed and catching up with
+	 * whatever other instances committed since.
+	 */
 	public Content content(UUID documentId) {
 		refuseCallersTransaction();
 		Holder holder = openDocuments.holder(documentId);
 		synchronized (holder) {
 			ensureLoaded(documentId, holder);
+			readTx.executeWithoutResult(status -> {
+				long lastSeq = ops.lastSeq(documentId).orElseThrow(() -> new DocumentNotFoundException(documentId));
+				catchUp(documentId, holder, lastSeq);
+			});
 			return new Content(holder.replica.text(), holder.lastSeq);
+		}
+	}
+
+	/** Most rows read per query while catching up. */
+	private static final int CATCH_UP_PAGE = 1000;
+
+	/**
+	 * Applies the committed ops {@code (holder.lastSeq, upTo]} to the cached replica, in seq order
+	 * (D-063). Caller holds the holder's lock and runs inside a transaction that can see every one of
+	 * them (in {@link #submit}: after taking the row lock, so all of them are committed).
+	 *
+	 * <p>Each op is checked like a replayed op ({@link #load}); anything else means the log is not
+	 * what it should be. A failure leaves memory at a valid prefix of the log (an op that doesn't apply
+	 * changes nothing).
+	 */
+	private void catchUp(UUID documentId, Holder holder, long upTo) {
+		while (holder.lastSeq < upTo) {
+			List<StoredOp> page = ops.readAfter(documentId, holder.lastSeq, CATCH_UP_PAGE);
+			if (page.isEmpty()) {
+				throw new CorruptLogException(documentId, "seq " + (holder.lastSeq + 1) + " is missing (last_seq is at least " + upTo + ")");
+			}
+			for (StoredOp entry : page) {
+				if (entry.seq() > upTo) {
+					return;
+				}
+				if (entry.seq() != holder.lastSeq + 1) {
+					throw new CorruptLogException(documentId, "expected seq " + (holder.lastSeq + 1) + " but found " + entry.seq());
+				}
+				ApplyResult result = holder.replica.apply(entry.op());
+				if (!(result instanceof ApplyResult.Applied || result instanceof ApplyResult.AlreadyDeleted)) {
+					throw new CorruptLogException(documentId, "seq " + entry.seq() + " " + entry.op() + " catches up as " + result);
+				}
+				holder.lastSeq = entry.seq();
+			}
 		}
 	}
 

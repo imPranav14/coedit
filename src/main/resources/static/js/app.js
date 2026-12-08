@@ -145,6 +145,9 @@ async function openDocument(documentId) {
       }
       return response.json();
     },
+    // Phase 7 (D-065): with several instances a broadcast can be lost; after 10 s of silence,
+    // ask the log whether anything was missed.
+    idleCheckMs: 10000,
     view: docView,
     onResync: (reason) => {
       $('status').textContent = 'Out of step with the server (' + reason + '); reloading…';

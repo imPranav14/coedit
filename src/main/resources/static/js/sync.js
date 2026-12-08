@@ -32,6 +32,10 @@ export class DocSync {
   #catchUp = null;            // the catch-up in progress, if any
   #barrierWaiters = [];       // resolvers waiting for the ack of an empty batch
   #resynced = false;
+  #idleCheckMs;
+  #now;
+  #lastHeard = 0;             // when a broadcast or a catch-up last reached us (ms)
+  #idleGeneration = 0;        // bumps on every (re)connect, so an old connection's timer chain stops
 
   /**
    * @param replica   a LocalReplica (rga.js) with this tab's replica ID
@@ -40,9 +44,13 @@ export class DocSync {
    * @param view      {beforeChange(), afterChange()}: called around every group of remote changes
    * @param onResync  (reason) => void: the replica can no longer be trusted; the app reloads
    * @param onStatus  ({connected, live, pending, lastSeq}) => void, optional
+   * @param idleCheckMs if set: after this long with nothing heard, check the log for missed ops
+   *                  (Phase 7, D-065). Broadcasts can be lost (Pub/Sub drops messages; an instance can
+   *                  crash between COMMIT and publishing), and a lost op is only noticed when a later
+   *                  one exposes the gap. If nobody edits again, only this check finds it.
    */
   constructor({ replica, send, fetchPage, view, onResync, onStatus = () => {}, retryDelayMs = 2000,
-    setTimer = (fn, ms) => setTimeout(fn, ms) }) {
+    setTimer = (fn, ms) => setTimeout(fn, ms), idleCheckMs = null, now = () => Date.now() }) {
     this.#replica = replica;
     this.#send = send;
     this.#fetchPage = fetchPage;
@@ -51,6 +59,8 @@ export class DocSync {
     this.#onStatus = onStatus;
     this.#retryDelayMs = retryDelayMs;
     this.#setTimer = setTimer;
+    this.#idleCheckMs = idleCheckMs;
+    this.#now = now;
   }
 
   get lastSeq() {
@@ -79,6 +89,8 @@ export class DocSync {
     await this.#catchUpNow();
     this.#goLive();
     this.#sendOps([...this.#pending.values()]);
+    this.#heard();
+    this.#scheduleIdleCheck(++this.#idleGeneration);
     this.#status();
   }
 
@@ -95,6 +107,7 @@ export class DocSync {
 
   /** A message from /topic/docs/{id}: {seq, op}. */
   onBroadcast(entry) {
+    this.#heard();
     if (!this.#live || this.#paused) {
       this.#buffer.push(entry);
       return;
@@ -160,6 +173,30 @@ export class DocSync {
   }
 
   // --- internals -------------------------------------------------------------------------------
+
+  #heard() {
+    this.#lastHeard = this.#now();
+  }
+
+  /** One timer chain per connection: every idleCheckMs, catch up if nothing was heard meanwhile. */
+  #scheduleIdleCheck(generation) {
+    if (this.#idleCheckMs === null) {
+      return;
+    }
+    this.#setTimer(() => {
+      if (generation !== this.#idleGeneration || !this.#connected || this.#resynced) {
+        return;                                     // this connection is gone; a newer chain runs
+      }
+      if (this.#live && this.#now() - this.#lastHeard >= this.#idleCheckMs) {
+        this.#live = false;                         // buffer live ops while we fetch, as for a gap
+        this.#catchUpNow().then(() => {
+          this.#heard();
+          this.#goLive();
+        }, (e) => this.#resync('catch-up failed: ' + e.message));
+      }
+      this.#scheduleIdleCheck(generation);
+    }, this.#idleCheckMs);
+  }
 
   #barrier() {
     return new Promise((resolve, reject) => {

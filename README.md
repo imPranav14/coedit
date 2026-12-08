@@ -2,12 +2,13 @@
 
 A real-time collaborative plain-text editor built with Spring Boot: a sequence CRDT, an event-sourced operation log in PostgreSQL, and Redis for presence and syncing between instances.
 
-**Status: Phase 6 of 10 (presence, cursors and selections).**
+**Status: Phase 7 of 10 (multi-instance).**
 - Several people can edit one plain-text document live in their browsers. Each tab keeps a CRDT replica (RGA), sends its edits over a WebSocket (STOMP), and receives everyone else's.
 - The server stores every accepted edit in an append-only log in PostgreSQL, with a gapless sequence number, and rebuilds documents by replaying it (`docs/PERSISTENCE.md`).
 - Tabs that reconnect catch up over HTTP (`docs/MESSAGING.md`).
 - Everyone sees who else is in the document and where their caret and selection are, kept in Redis with expiring leases (`docs/PRESENCE.md`). Editing works without Redis; only presence degrades.
-- Not yet: more than one server instance (Phase 7), authentication (Phase 9).
+- Several instances can serve the same documents: they share PostgreSQL and Redis, and forward live messages to each other over Redis Pub/Sub; anything lost is recovered from the log (`docs/MULTI-INSTANCE.md`).
+- Not yet: authentication (Phase 9).
 
 ## Prerequisites
 
@@ -74,6 +75,13 @@ BASE_URL=http://localhost:8080 node --test 'src/test/js/e2e/*.e2e.mjs'
 
 To measure a 10,000-character paste: `./mvnw test -Dtest=ConcurrentClientsTests -Dpaste.measure=true`.
 
+With a second instance on 8081 (see "Run the app"), the multi-instance end-to-end tests also run; `REDIS_CONTAINER` lets one of them pause Redis:
+
+```sh
+BASE_URL=http://localhost:8080 BASE_URL_2=http://localhost:8081 REDIS_CONTAINER=collab-editor-v2-redis-1 \
+  node --test 'src/test/js/e2e/*.e2e.mjs'
+```
+
 ## Run the app
 
 Start PostgreSQL first. The app refuses to start without it. Redis is optional for editing: without it the app starts and edits, and presence reports itself unavailable.
@@ -87,11 +95,13 @@ curl http://localhost:8080/actuator/health
 
 On startup, Flyway applies any new migrations from `src/main/resources/db/migration` (see [Database](#database)).
 
-To run on another port, for example a second instance:
+To run a second instance (both share the Compose PostgreSQL and Redis; see `docs/MULTI-INSTANCE.md`):
 
 ```sh
 SERVER_PORT=8081 ./mvnw spring-boot:run
 ```
+
+Open the same document on `localhost:8080` and `localhost:8081` to edit across instances.
 
 Only the `health` Actuator endpoint is exposed over HTTP. Other endpoints, such as `/actuator/env`, return 404 on purpose. `/actuator/health` includes Redis and reports DOWN without it; `/actuator/health/readiness` ignores Redis, because editing still works.
 

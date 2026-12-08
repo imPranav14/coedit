@@ -1,5 +1,6 @@
 package io.github.impranav14.collab.presence;
 
+import io.github.impranav14.collab.cluster.InstanceId;
 import io.github.impranav14.collab.presence.PresenceMessages.StoredPresence;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,11 +32,15 @@ class LocalPresence {
 	record Removed(Key key, StoredPresence state) {
 	}
 
-	/** Identifies this process in stored entries (diagnostics; Phase 7 renewals). New on every start. */
-	private final String instanceId = UUID.randomUUID().toString();
+	/** Identifies this process in stored entries (shared with the cluster bus). New on every start. */
+	private final String instanceId;
 	private final Map<Key, StoredPresence> states = new HashMap<>();
 	/** Key → session whose Redis entry must still be removed. */
 	private final Map<Key, String> departed = new HashMap<>();
+
+	LocalPresence(InstanceId instanceId) {
+		this.instanceId = instanceId.value();
+	}
 
 	String instanceId() {
 		return instanceId;
